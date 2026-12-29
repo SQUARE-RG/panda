@@ -569,16 +569,19 @@ def ParseArguments(argv): # {{{
         opts.genast = True
         opts.genefmast = True
         opts.genifl = True
+    selected_files = None
     if opts.files:
-        opts.files = set([os.path.abspath(os.path.join(os.path.curdir, i))
+        selected_files = set([os.path.abspath(os.path.join(os.path.curdir, i))
             for i in opts.files])
     if opts.filelist:
         try:
-            files = set([os.path.abspath(os.path.join(os.path.curdir, i))
-                for i in open(opts.filelist).read().split('\n')])
-            opts.files = opts.files.union(files) if opts.files else files
+            with open(opts.filelist) as flist:
+                files = set([os.path.abspath(os.path.join(os.path.curdir, i.strip()))
+                    for i in flist if i.strip()])
+            selected_files = selected_files.union(files) if selected_files is not None else files
         except IOError as e:
             fatal(str(e))
+    opts.files = selected_files
     if opts.plugin:
         opts.plugin = ParsePlugins(opts.plugin)
 
@@ -749,6 +752,7 @@ def GenerateFinalExternalFunctionMap(opts, cdb):
                     efmitem = efmline.split(' ')
                     if len(efmitem) == 2:
                         efm[efmitem[0]] = efmitem[1]
+    mkdir(os.path.dirname(output))
     with open(output, 'w') as fout:
         for usr in efm:
             path = efm[usr]
@@ -799,7 +803,7 @@ def GenerateSourceFileListAction(opts, cdb):
     jobs = [(i, GenerateDependencyAction.getOutputName(opts.output, i)) \
             for i in cdb]
     with mp.Pool(opts.jobs) as pool:
-        files = list(set.union(
+        files = list(set().union(
             *pool.map(GenerateSourceFileListActionCollect, jobs)))
     files.sort()
 
@@ -854,12 +858,14 @@ def PostArgumentParsingInitializations(opts):
 def CreateCompilationDatabaseObjectAction(opts, pool):
     def action(ccmd):
         ccdb = CompileCommands(ccmd)
-        if opts.files and ccdb.file not in opts.files:
+        if ccdb.file is None:
+            return None
+        if opts.files is not None and ccdb.file not in opts.files:
             log('Skip file "%s"' % ccdb.file)
-            return ccdb
+            return None
         if ccdb.language == 'Unknown':
             warn('Skip file "%s" for unsupported language type' % ccdb.file)
-            return ccdb
+            return None
 
         if opts.syntax:
             pool.addTask(CompilerAction, opts, ccdb, SyntaxOnlyAction)
@@ -918,7 +924,7 @@ def main(argv):
     pool = TaskPool(opts)
     action = CreateCompilationDatabaseObjectAction(opts, pool)
     with open(opts.cdb) as fcdb:
-        cdb = json.load(fcdb, object_hook=action)
+        cdb = [i for i in json.load(fcdb, object_hook=action) if i is not None]
     AddCompilationDatabaseActions(opts, pool, cdb)
     pool.join()
     ExecuteFullCompilationDatabaseAction(opts, cdb)
